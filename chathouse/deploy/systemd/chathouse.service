@@ -1,0 +1,25 @@
+[Unit]
+Description=ChatHouse decentralized P2P chat node
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=chathouse
+Group=chathouse
+Environment=HOME=/var/lib/chathouse
+ExecStart=/usr/local/bin/chathoused --headless --config /etc/chathouse/config.json
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ReadWritePaths=/var/lib/chathouse
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictSUIDSGID=true
+
+[Install]
+WantedBy=multi-user.target
