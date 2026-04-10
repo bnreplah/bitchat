@@ -48,9 +48,9 @@ type Node struct {
 	channels map[string]bool
 	rate     map[string][]time.Time // author hex -> recent msg times
 
-	printCh chan string
-	ctx     context.Context
-	cancel  context.CancelFunc
+	bus    *Bus
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
 // NewNode wires up an engine from config.
@@ -91,7 +91,7 @@ func NewNode(cfg config.Config) (*Node, error) {
 		nick:     cfg.Nick,
 		channels: make(map[string]bool),
 		rate:     make(map[string][]time.Time),
-		printCh:  make(chan string, 256),
+		bus:      NewBus(),
 	}
 
 	// Optional feeds.
@@ -141,14 +141,71 @@ func (n *Node) Stop() {
 	_ = n.store.Close()
 }
 
-// Events returns a channel of user-facing log lines.
-func (n *Node) Events() <-chan string { return n.printCh }
+// Events returns a channel of pre-formatted log lines for REPL-style consumers.
+// Each call creates an independent subscription backed by the internal Bus.
+func (n *Node) Events() <-chan string {
+	sub := n.bus.Subscribe()
+	out := make(chan string, 128)
+	go func() {
+		defer close(out)
+		for e := range sub {
+			s := formatEvent(e)
+			if s == "" {
+				continue
+			}
+			select {
+			case out <- s:
+			default:
+			}
+		}
+	}()
+	return out
+}
 
-func (n *Node) emit(s string) {
-	select {
-	case n.printCh <- s:
-	default:
+// SubscribeEvents returns a structured Event channel for programmatic (GUI) consumers.
+func (n *Node) SubscribeEvents() chan Event { return n.bus.Subscribe() }
+
+// UnsubscribeEvents releases a subscription returned by SubscribeEvents.
+func (n *Node) UnsubscribeEvents(ch chan Event) { n.bus.Unsubscribe(ch) }
+
+// Nick returns the current nickname.
+func (n *Node) Nick() string { return n.nick }
+
+// Channels returns the list of joined channels.
+func (n *Node) Channels() []string {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	out := make([]string, 0, len(n.channels))
+	for c := range n.channels {
+		out = append(out, c)
 	}
+	return out
+}
+
+func formatEvent(e Event) string {
+	switch e.Kind {
+	case "msg":
+		return fmt.Sprintf("[%s] <%s> %s", e.Channel, e.Nick, e.Text)
+	case "join":
+		return fmt.Sprintf("* %s joined %s", e.Nick, e.Channel)
+	case "part":
+		short := e.Author
+		if len(short) > 8 {
+			short = short[:8]
+		}
+		return fmt.Sprintf("* %s left %s", short, e.Channel)
+	case "nick":
+		short := e.Author
+		if len(short) > 8 {
+			short = short[:8]
+		}
+		return fmt.Sprintf("* %s is now known as %s", short, e.Nick)
+	case "feed":
+		return fmt.Sprintf("[feeds] (%s) %s — %s", e.Source, e.Text, e.URL)
+	case "info":
+		return e.Text
+	}
+	return ""
 }
 
 // Fingerprint returns the node's short id.
@@ -326,7 +383,11 @@ func (n *Node) handleFrame(f transport.Frame) {
 
 func (n *Node) applyAndDisplay(env *protocol.Envelope) {
 	authorHex := hex.EncodeToString(env.Author)
-	short := authorHex[:8]
+	short := authorHex
+	if len(short) > 8 {
+		short = short[:8]
+	}
+	ts := int64(env.TS)
 	switch env.Kind {
 	case protocol.KindMsg:
 		var mb protocol.MsgBody
@@ -338,29 +399,29 @@ func (n *Node) applyAndDisplay(env *protocol.Envelope) {
 					break
 				}
 			}
-			n.emit(fmt.Sprintf("[%s] <%s> %s", mb.Channel, nick, mb.Text))
+			n.bus.Publish(Event{Kind: "msg", Channel: mb.Channel, Nick: nick, Author: authorHex, Text: mb.Text, TS: ts})
 		}
 	case protocol.KindJoin:
 		var jb protocol.JoinBody
 		if err := cbor.Unmarshal(env.Body, &jb); err == nil {
 			n.trust.UpdateNick(env.Author, jb.Nick)
-			n.emit(fmt.Sprintf("* %s joined %s", jb.Nick, jb.Channel))
+			n.bus.Publish(Event{Kind: "join", Channel: jb.Channel, Nick: jb.Nick, Author: authorHex, TS: ts})
 		}
 	case protocol.KindPart:
 		var pb protocol.PartBody
 		if err := cbor.Unmarshal(env.Body, &pb); err == nil {
-			n.emit(fmt.Sprintf("* %s left %s", short, pb.Channel))
+			n.bus.Publish(Event{Kind: "part", Channel: pb.Channel, Author: authorHex, TS: ts})
 		}
 	case protocol.KindNick:
 		var nb protocol.NickBody
 		if err := cbor.Unmarshal(env.Body, &nb); err == nil {
 			n.trust.UpdateNick(env.Author, nb.Nick)
-			n.emit(fmt.Sprintf("* %s is now known as %s", short, nb.Nick))
+			n.bus.Publish(Event{Kind: "nick", Nick: nb.Nick, Author: authorHex, TS: ts})
 		}
 	case protocol.KindFeed:
 		var fb protocol.FeedBody
 		if err := cbor.Unmarshal(env.Body, &fb); err == nil {
-			n.emit(fmt.Sprintf("[feeds] (%s) %s — %s", fb.Source, fb.Title, fb.URL))
+			n.bus.Publish(Event{Kind: "feed", Source: fb.Source, Text: fb.Title, URL: fb.URL, Summary: fb.Summary, TS: ts})
 		}
 	case protocol.KindHello:
 		// no-op for PoC (anti-entropy pulls omitted for brevity)

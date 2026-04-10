@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ChatHouse</title>
+<style>
+  :root {
+    --bg: #0b0f14;
+    --panel: #121822;
+    --panel2: #0f141c;
+    --fg: #d8dee9;
+    --muted: #7b8794;
+    --accent: #7fdbca;
+    --warn: #ffcc66;
+    --danger: #ff6b6b;
+    --border: #1f2a38;
+    --mine: #9ece6a;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--bg); color: var(--fg); font-size: 13px; }
+  #app { display: grid; grid-template-columns: 220px 1fr 220px; grid-template-rows: 40px 1fr 44px; height: 100vh; }
+  header { grid-column: 1 / span 3; display: flex; align-items: center; padding: 0 12px; background: var(--panel2); border-bottom: 1px solid var(--border); gap: 12px; }
+  header h1 { font-size: 14px; margin: 0; color: var(--accent); letter-spacing: 1px; }
+  header .meta { color: var(--muted); }
+  header .nick { color: var(--fg); }
+  header .fp { color: var(--muted); font-size: 11px; }
+  header .spacer { flex: 1; }
+  header button { background: var(--panel); color: var(--fg); border: 1px solid var(--border); padding: 4px 10px; cursor: pointer; border-radius: 3px; font-family: inherit; font-size: 12px; }
+  header button:hover { border-color: var(--accent); }
+
+  aside.left, aside.right { background: var(--panel); border-right: 1px solid var(--border); overflow: auto; }
+  aside.right { border-right: none; border-left: 1px solid var(--border); }
+  aside h2 { font-size: 11px; text-transform: uppercase; color: var(--muted); margin: 14px 12px 6px; letter-spacing: 1px; }
+  aside ul { list-style: none; margin: 0; padding: 0; }
+  aside li { padding: 6px 12px; cursor: pointer; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  aside li:hover { background: var(--panel2); }
+  aside li.active { background: var(--panel2); color: var(--accent); border-left: 2px solid var(--accent); padding-left: 10px; }
+  aside .add { padding: 6px 12px; }
+  aside .add input { width: 100%; background: var(--bg); border: 1px solid var(--border); color: var(--fg); padding: 4px 6px; font-family: inherit; font-size: 12px; border-radius: 2px; }
+
+  main { display: flex; flex-direction: column; overflow: hidden; background: var(--bg); }
+  #log { flex: 1; overflow-y: auto; padding: 12px; }
+  .evt { margin-bottom: 4px; line-height: 1.5; word-wrap: break-word; white-space: pre-wrap; }
+  .evt .ts { color: var(--muted); margin-right: 8px; font-size: 11px; }
+  .evt .nick { color: var(--accent); }
+  .evt.mine .nick { color: var(--mine); }
+  .evt.system { color: var(--muted); font-style: italic; }
+  .evt.feed { color: var(--warn); }
+  .evt.feed a { color: var(--warn); text-decoration: underline; }
+  .evt .chan { color: var(--muted); }
+
+  footer { grid-column: 1 / span 3; display: flex; background: var(--panel2); border-top: 1px solid var(--border); padding: 6px; gap: 6px; align-items: center; }
+  footer .prompt { color: var(--accent); padding: 0 6px; white-space: nowrap; }
+  footer input#input { flex: 1; background: var(--bg); border: 1px solid var(--border); color: var(--fg); padding: 8px 10px; font-family: inherit; font-size: 13px; border-radius: 3px; }
+  footer input#input:focus { outline: none; border-color: var(--accent); }
+
+  .peer { display: flex; justify-content: space-between; }
+  .peer .score { color: var(--muted); font-size: 11px; }
+  .status { padding: 4px 12px; font-size: 11px; color: var(--muted); }
+  .status.ok { color: var(--accent); }
+  .status.err { color: var(--danger); }
+  .toast { position: fixed; bottom: 56px; right: 16px; background: var(--panel); border: 1px solid var(--danger); color: var(--danger); padding: 6px 10px; border-radius: 3px; font-size: 12px; opacity: 0; transition: opacity .2s; }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <h1>CHATHOUSE</h1>
+    <span class="meta">nick:</span><span class="nick" id="nick">—</span>
+    <span class="meta">fp:</span><span class="fp" id="fp">—</span>
+    <span class="spacer"></span>
+    <button id="btn-nick">/nick</button>
+    <button id="btn-join">/join</button>
+  </header>
+
+  <aside class="left">
+    <h2>Channels</h2>
+    <ul id="channels"></ul>
+    <div class="add"><input id="new-chan" placeholder="#channel then Enter"></div>
+    <div class="status" id="conn-status">connecting…</div>
+  </aside>
+
+  <main>
+    <div id="log"></div>
+  </main>
+
+  <aside class="right">
+    <h2>Peers (live)</h2>
+    <ul id="peers"></ul>
+    <h2>Identities</h2>
+    <ul id="who"></ul>
+  </aside>
+
+  <footer>
+    <span class="prompt" id="prompt">[#general]</span>
+    <input id="input" autocomplete="off" spellcheck="false" placeholder="message, or /help" autofocus>
+  </footer>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  let state = { nick: "", fingerprint: "", channel: "", channels: [] };
+
+  const escapeHTML = (s) => String(s || "").replace(/[&<>"']/g, c => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  })[c]);
+
+  const fmtTime = (ms) => {
+    const d = new Date(ms);
+    const p = (n) => String(n).padStart(2, "0");
+    return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  };
+
+  const toast = (msg) => {
+    const t = $("toast");
+    t.textContent = msg;
+    t.classList.add("show");
+    setTimeout(() => t.classList.remove("show"), 2500);
+  };
+
+  async function api(path, opts = {}) {
+    const res = await fetch(path, opts);
+    if (!res.ok) {
+      const txt = await res.text();
+      throw new Error(`${res.status}: ${txt.trim() || res.statusText}`);
+    }
+    if (res.status === 204) return null;
+    const ct = res.headers.get("content-type") || "";
+    if (ct.includes("application/json")) return res.json();
+    return res.text();
+  }
+
+  const post = (p, body) => api(p, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body || {}),
+  });
+
+  async function refreshState() {
+    try {
+      const s = await api("/api/state");
+      state = s;
+      $("nick").textContent = s.nick;
+      $("fp").textContent = s.fingerprint;
+      $("prompt").textContent = `[${s.channel || ""}]`;
+      renderChannels();
+    } catch (e) { toast(e.message); }
+  }
+
+  async function refreshPeers() {
+    try {
+      const peers = await api("/api/peers");
+      const ul = $("peers");
+      ul.innerHTML = "";
+      (peers || []).forEach(p => {
+        const li = document.createElement("li");
+        li.textContent = p;
+        ul.appendChild(li);
+      });
+      const who = await api("/api/who");
+      const wl = $("who");
+      wl.innerHTML = "";
+      (who || []).forEach(w => {
+        const li = document.createElement("li");
+        li.classList.add("peer");
+        li.innerHTML = `<span>${escapeHTML(w.nick || w.pubkey.slice(0, 8))}</span><span class="score">${w.score}</span>`;
+        wl.appendChild(li);
+      });
+    } catch (e) { /* ignore */ }
+  }
+
+  function renderChannels() {
+    const ul = $("channels");
+    ul.innerHTML = "";
+    (state.channels || []).forEach(c => {
+      const li = document.createElement("li");
+      li.textContent = c;
+      if (c === state.channel) li.classList.add("active");
+      li.onclick = async () => {
+        try { await post("/api/join", { channel: c }); await refreshState(); }
+        catch (e) { toast(e.message); }
+      };
+      ul.appendChild(li);
+    });
+  }
+
+  function appendEvent(e) {
+    const log = $("log");
+    const nearBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 40;
+    const div = document.createElement("div");
+    div.className = "evt";
+    const ts = `<span class="ts">${fmtTime(e.ts)}</span>`;
+    switch (e.kind) {
+      case "msg": {
+        const mine = e.author && state.fingerprint && e.author.startsWith(state.fingerprint);
+        if (mine) div.classList.add("mine");
+        div.innerHTML = `${ts}<span class="chan">${escapeHTML(e.channel)}</span> &lt;<span class="nick">${escapeHTML(e.nick)}</span>&gt; ${escapeHTML(e.text)}`;
+        break;
+      }
+      case "join":
+        div.classList.add("system");
+        div.innerHTML = `${ts}* ${escapeHTML(e.nick)} joined ${escapeHTML(e.channel)}`;
+        break;
+      case "part":
+        div.classList.add("system");
+        div.innerHTML = `${ts}* ${escapeHTML((e.author || "").slice(0, 8))} left ${escapeHTML(e.channel)}`;
+        break;
+      case "nick":
+        div.classList.add("system");
+        div.innerHTML = `${ts}* ${escapeHTML((e.author || "").slice(0, 8))} is now ${escapeHTML(e.nick)}`;
+        break;
+      case "feed":
+        div.classList.add("feed");
+        div.innerHTML = `${ts}[feeds] (${escapeHTML(e.source)}) ${escapeHTML(e.text)} — <a href="${escapeHTML(e.url)}" target="_blank" rel="noopener noreferrer">${escapeHTML(e.url)}</a>`;
+        break;
+      default:
+        div.textContent = `${fmtTime(e.ts)} ${e.kind}`;
+    }
+    log.appendChild(div);
+    if (nearBottom) log.scrollTop = log.scrollHeight;
+  }
+
+  function connectSSE() {
+    const s = new EventSource("/events");
+    s.onopen = () => { $("conn-status").textContent = "connected"; $("conn-status").className = "status ok"; };
+    s.onerror = () => { $("conn-status").textContent = "disconnected — retrying"; $("conn-status").className = "status err"; };
+    s.onmessage = (ev) => {
+      try { appendEvent(JSON.parse(ev.data)); }
+      catch (e) { console.error(e); }
+    };
+  }
+
+  async function handleInput(raw) {
+    const line = raw.trim();
+    if (!line) return;
+    if (!line.startsWith("/")) {
+      try { await post("/api/send", { channel: state.channel, text: line }); }
+      catch (e) { toast(e.message); }
+      return;
+    }
+    const parts = line.split(/\s+/);
+    const cmd = parts[0].slice(1).toLowerCase();
+    const args = parts.slice(1);
+    try {
+      switch (cmd) {
+        case "join": if (!args[0]) throw new Error("usage: /join #chan"); await post("/api/join", { channel: args[0] }); await refreshState(); break;
+        case "part": if (!args[0]) throw new Error("usage: /part #chan"); await post("/api/part", { channel: args[0] }); await refreshState(); break;
+        case "nick": if (!args[0]) throw new Error("usage: /nick name"); await post("/api/nick", { nick: args[0] }); await refreshState(); break;
+        case "dm":
+          if (args.length < 2) throw new Error("usage: /dm <hex> text");
+          await post("/api/dm", { target: args[0], text: args.slice(1).join(" ") });
+          break;
+        case "help":
+          appendEvent({ kind: "feed", source: "help", text: "commands: /join /part /nick /dm /help", url: "", ts: Date.now() });
+          break;
+        default: toast("unknown /" + cmd);
+      }
+    } catch (e) { toast(e.message); }
+  }
+
+  $("input").addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") {
+      const v = ev.target.value;
+      ev.target.value = "";
+      handleInput(v);
+    }
+  });
+
+  $("new-chan").addEventListener("keydown", async (ev) => {
+    if (ev.key === "Enter") {
+      const v = ev.target.value.trim();
+      ev.target.value = "";
+      if (!v) return;
+      try { await post("/api/join", { channel: v }); await refreshState(); }
+      catch (e) { toast(e.message); }
+    }
+  });
+
+  $("btn-nick").onclick = async () => {
+    const n = prompt("new nick", state.nick);
+    if (!n) return;
+    try { await post("/api/nick", { nick: n }); await refreshState(); }
+    catch (e) { toast(e.message); }
+  };
+  $("btn-join").onclick = async () => {
+    const n = prompt("channel (#name)");
+    if (!n) return;
+    try { await post("/api/join", { channel: n }); await refreshState(); }
+    catch (e) { toast(e.message); }
+  };
+
+  refreshState();
+  refreshPeers();
+  connectSSE();
+  setInterval(refreshPeers, 5000);
+})();
+</script>
+</body>
+</html>

@@ -68,6 +68,26 @@ nodes receive them as `[feeds] (source) title — url` lines.
 ./chathoused --ephemeral --nick ghost
 ```
 
+### Web GUI
+
+```sh
+./chathoused --nick alice --gui 127.0.0.1:8080
+# open http://127.0.0.1:8080
+```
+
+The GUI is a zero-dependency single-page app served by the daemon. It uses
+Server-Sent Events for the live event stream and JSON HTTP for commands. The
+listener is hard-locked to loopback (non-`127.0.0.1`/`::1` callers get 403)
+because the GUI is unauthenticated — tunnel it with SSH if you need remote
+access:
+
+```sh
+ssh -L 8080:127.0.0.1:8080 pi@node.local
+```
+
+You can run GUI + REPL simultaneously; both subscribe independently to the
+node event bus.
+
 ## REPL commands
 
 ```

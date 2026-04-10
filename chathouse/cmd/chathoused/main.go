@@ -11,6 +11,7 @@ import (
 
 	"github.com/bnreplah/bitchat/chathouse/cli"
 	"github.com/bnreplah/bitchat/chathouse/config"
+	"github.com/bnreplah/bitchat/chathouse/gui"
 )
 
 func main() {
@@ -24,6 +25,7 @@ func main() {
 	feedsOn := flag.Bool("feeds", false, "enable feed ingestion")
 	ephemeral := flag.Bool("ephemeral", false, "ephemeral identity")
 	headless := flag.Bool("headless", false, "no REPL")
+	guiAddr := flag.String("gui", "", "enable local web GUI on addr (e.g. 127.0.0.1:8080)")
 	flag.Parse()
 
 	cfg := config.Default()
@@ -71,6 +73,14 @@ func main() {
 		log.Fatalf("start: %v", err)
 	}
 
+	var guiSrv *gui.Server
+	if *guiAddr != "" {
+		guiSrv = gui.New(n)
+		if err := guiSrv.Start(*guiAddr); err != nil {
+			log.Fatalf("gui: %v", err)
+		}
+	}
+
 	sigc := make(chan os.Signal, 1)
 	signal.Notify(sigc, os.Interrupt, syscall.SIGTERM)
 
@@ -81,6 +91,9 @@ func main() {
 			}
 		}()
 		<-sigc
+		if guiSrv != nil {
+			_ = guiSrv.Stop()
+		}
 		n.Stop()
 		return
 	}
@@ -88,6 +101,9 @@ func main() {
 	go func() {
 		<-sigc
 		cancel()
+		if guiSrv != nil {
+			_ = guiSrv.Stop()
+		}
 		n.Stop()
 		os.Exit(0)
 	}()
