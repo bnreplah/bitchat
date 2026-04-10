@@ -1,0 +1,15 @@
+{
+  "nick": "alice",
+  "data_dir": "/var/lib/chathouse",
+  "tcp_port": 7337,
+  "udp_port": 7338,
+  "enable_ble": false,
+  "bootstrap": [
+    "node2.local:7337",
+    "10.0.0.42:7337"
+  ],
+  "channels": ["#general", "#sec-ops"],
+  "feeds": true,
+  "feed_period_sec": 900,
+  "ephemeral": false
+}
